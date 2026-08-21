@@ -3,6 +3,12 @@ name: Release on Merge
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Explicit Release Version (e.g. 1.0.0; leave blank to compute from package.json)'
+        required: false
+        default: ''
 
 jobs:
   release:
@@ -29,15 +35,25 @@ jobs:
       - name: 🏷️ Calculate Release and Next Snapshot Version
         id: version_calc
         run: |
-          CURRENT_VERSION=$(node -p "require('./package.json').version")
-          echo "Current version in package.json: $CURRENT_VERSION"
+          INPUT_VER="${{ github.event.inputs.release_version }}"
+          if [ -n "$INPUT_VER" ]; then
+            RELEASE_VER="$INPUT_VER"
+            BASE_VER="$RELEASE_VER"
+            MAJOR_MINOR=$(echo "$BASE_VER" | cut -d '.' -f 1,2)
+            PATCH=$(echo "$BASE_VER" | cut -d '.' -f 3)
+            NEXT_PATCH=$((PATCH + 1))
+            NEXT_VER="${MAJOR_MINOR}.${NEXT_PATCH}-SNAPSHOT"
+          else
+            CURRENT_VERSION=$(node -p "require('./package.json').version")
+            echo "Current version in package.json: $CURRENT_VERSION"
 
-          RELEASE_VER=$(echo "$CURRENT_VERSION" | sed 's/-SNAPSHOT//')
-          BASE_VER="$RELEASE_VER"
-          MAJOR_MINOR=$(echo "$BASE_VER" | cut -d '.' -f 1,2)
-          PATCH=$(echo "$BASE_VER" | cut -d '.' -f 3)
-          NEXT_PATCH=$((PATCH + 1))
-          NEXT_VER="${MAJOR_MINOR}.${NEXT_PATCH}-SNAPSHOT"
+            RELEASE_VER=$(echo "$CURRENT_VERSION" | sed 's/-SNAPSHOT//')
+            BASE_VER="$RELEASE_VER"
+            MAJOR_MINOR=$(echo "$BASE_VER" | cut -d '.' -f 1,2)
+            PATCH=$(echo "$BASE_VER" | cut -d '.' -f 3)
+            NEXT_PATCH=$((PATCH + 1))
+            NEXT_VER="${MAJOR_MINOR}.${NEXT_PATCH}-SNAPSHOT"
+          fi
           TAG_NAME="v${RELEASE_VER}"
 
           echo "RELEASE_VER=${RELEASE_VER}" >> $GITHUB_OUTPUT

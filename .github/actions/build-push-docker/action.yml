@@ -14,6 +14,15 @@ inputs:
 runs:
   using: 'composite'
   steps:
+    - name: 🔍 Validate Docker Hub Credentials
+      shell: bash
+      run: |
+        if [ -z "${{ inputs.dockerhub-username }}" ] || [ -z "${{ inputs.dockerhub-token }}" ]; then
+          echo "::error::Docker Hub credentials (DOCKERHUB_USERNAME / DOCKERHUB_TOKEN) are empty!"
+          echo "::error::If you configured them under Settings -> Environments, ensure they are added to Settings -> Secrets and variables -> Actions -> 'Repository secrets' (or specify 'environment:' on the job)."
+          exit 1
+        fi
+
     - name: ⚙️ Set up QEMU for multi-arch
       uses: docker/setup-qemu-action@v3
 
