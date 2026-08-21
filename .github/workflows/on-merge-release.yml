@@ -1,0 +1,105 @@
+name: Release on Merge
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  release:
+    name: 🚀 Release Version, Artifacts & Docker Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: 🧾 Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: ⚙️ Set up Git Config
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: ⚙️ Set up Node.js environment
+        uses: ./.github/actions/setup-project
+
+      - name: 🏷️ Calculate Release and Next Snapshot Version
+        id: version_calc
+        run: |
+          CURRENT_VERSION=$(node -p "require('./package.json').version")
+          echo "Current version in package.json: $CURRENT_VERSION"
+
+          RELEASE_VER=$(echo "$CURRENT_VERSION" | sed 's/-SNAPSHOT//')
+          BASE_VER="$RELEASE_VER"
+          MAJOR_MINOR=$(echo "$BASE_VER" | cut -d '.' -f 1,2)
+          PATCH=$(echo "$BASE_VER" | cut -d '.' -f 3)
+          NEXT_PATCH=$((PATCH + 1))
+          NEXT_VER="${MAJOR_MINOR}.${NEXT_PATCH}-SNAPSHOT"
+          TAG_NAME="v${RELEASE_VER}"
+
+          echo "RELEASE_VER=${RELEASE_VER}" >> $GITHUB_OUTPUT
+          echo "NEXT_VER=${NEXT_VER}" >> $GITHUB_OUTPUT
+          echo "TAG_NAME=${TAG_NAME}" >> $GITHUB_OUTPUT
+
+          echo "Calculated Release Version: ${RELEASE_VER}"
+          echo "Calculated Next Version: ${NEXT_VER}"
+          echo "Calculated Tag Name: ${TAG_NAME}"
+
+      - name: 📝 Update package.json to absolute release version
+        run: |
+          RELEASE_VER="${{ steps.version_calc.outputs.RELEASE_VER }}"
+          npm pkg set version="${RELEASE_VER}"
+
+      - name: 📦 Build Project
+        run: npm run build
+
+      - name: 📌 Commit release version
+        run: |
+          RELEASE_VER="${{ steps.version_calc.outputs.RELEASE_VER }}"
+          git add package.json package-lock.json
+          git commit -m "chore(release): release v${RELEASE_VER}"
+
+      - name: 🏷️ Create and push release tag
+        run: |
+          TAG_NAME="${{ steps.version_calc.outputs.TAG_NAME }}"
+          git tag -a "${TAG_NAME}" -m "Release ${TAG_NAME}"
+          git push origin "${TAG_NAME}"
+
+      - name: 🚀 Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.version_calc.outputs.TAG_NAME }}
+          name: Release ${{ steps.version_calc.outputs.TAG_NAME }}
+          body: |
+            Automated release of `${{ steps.version_calc.outputs.TAG_NAME }}`.
+            Docker Image: `roshanrane24/actual-interface:${{ steps.version_calc.outputs.RELEASE_VER }}`
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 🐳 Build and Push Release Docker Image
+        uses: ./.github/actions/build-push-docker
+        with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+          tags: |
+            roshanrane24/actual-interface:latest
+            roshanrane24/actual-interface:${{ steps.version_calc.outputs.RELEASE_VER }}
+            roshanrane24/actual-interface:${{ steps.version_calc.outputs.TAG_NAME }}
+            roshanrane24/actual-interface:${{ github.sha }}
+
+      - name: 🔄 Bump to next snapshot version
+        run: |
+          NEXT_VER="${{ steps.version_calc.outputs.NEXT_VER }}"
+          npm pkg set version="${NEXT_VER}"
+
+      - name: ⬆️ Commit next snapshot version & push to main
+        run: |
+          NEXT_VER="${{ steps.version_calc.outputs.NEXT_VER }}"
+          git add package.json package-lock.json
+          git commit -m "chore(release): prepare for next iteration v${NEXT_VER}"
+          git push origin main

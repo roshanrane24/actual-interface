@@ -1,0 +1,41 @@
+name: Deploy Snapshot Docker Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Docker image tag (leave blank to use version from package.json)'
+        required: false
+        default: ''
+
+jobs:
+  deploy:
+    name: 🐳 Build & Push Snapshot Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 🧾 Checkout repository
+        uses: actions/checkout@v7
+
+      - name: 🏷️ Determine Image Tag
+        id: tag_calc
+        run: |
+          INPUT_TAG="${{ github.event.inputs.image_tag }}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG=$(node -p "require('./package.json').version")
+          fi
+          echo "IMAGE_TAG=${TAG}" >> $GITHUB_OUTPUT
+          echo "Selected Image Tag: ${TAG}"
+
+      - name: 🐳 Build and Push Docker Image
+        uses: ./.github/actions/build-push-docker
+        with:
+          dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+          tags: |
+            roshanrane24/actual-interface:snapshot
+            roshanrane24/actual-interface:${{ steps.tag_calc.outputs.IMAGE_TAG }}
+            roshanrane24/actual-interface:latest
+            roshanrane24/actual-interface:${{ github.sha }}
