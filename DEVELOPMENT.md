@@ -135,20 +135,7 @@ const transactions = await actualAPI.transactions.getTransactions(accountId, '20
 
 All API contracts reside in [`src/actual/interfaces/`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/):
 
-| Interface | File | Description |
-| :--- | :--- | :--- |
-| `IAccountAPI` | [`account.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/account.interface.ts) | Accounts CRUD, balances, close/reopen |
-| `ITransactionAPI` | [`transaction.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/transaction.interface.ts) | Transactions fetch, add, reconcile/import, update, delete |
-| `ICategoryAPI` | [`category.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/category.interface.ts) | Categories and category groups management |
-| `IBudgetAPI` | [`budget.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/budget.interface.ts) | Budget loading, sync, export, month holds, carryover |
-| `IPayeeAPI` | [`payee.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/payee.interface.ts) | Payee CRUD, common payees, payee merging |
-| `ITagAPI` | [`tag.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/tag.interface.ts) | Tags CRUD |
-| `IRuleAPI` | [`rule.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/rule.interface.ts) | Rules CRUD and payee-specific rules |
-| `IScheduleAPI` | [`schedule.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/schedule.interface.ts) | Schedules CRUD |
-| `INoteAPI` | [`note.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/note.interface.ts) | Entity notes lookup & update |
-| `IBankSyncAPI` | [`bank-sync.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/bank-sync.interface.ts) | Bank account synchronization trigger |
-| `IQueryAPI` | [`query.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/query.interface.ts) | AQL queries and name-to-ID resolution |
-| `IUtilsAPI` | [`query.interface.ts`](file:///home/greenalien/Dev/actual-interface/src/actual/interfaces/query.interface.ts) | Amount to integer cent conversions |
+Runs automatically on push to `main`, or **manually on-demand** via GitHub Actions UI (`workflow_dispatch`).
 
 ### Route Mapping
 
@@ -188,9 +175,7 @@ All API contracts reside in [`src/actual/interfaces/`](file:///home/greenalien/D
 
 ## CI/CD Pipelines & Automation
 
-### Configuring Required GitHub Secrets
-
-The release and deployment workflows push container images to Docker Hub and publish GitHub releases.
+The repository contains three GitHub Actions workflows and two composite actions:
 
 > [!IMPORTANT]
 > Ensure the following secrets are added as **Repository Secrets** under:
@@ -203,6 +188,18 @@ The release and deployment workflows push container images to Docker Hub and pub
 | `DOCKERHUB_USERNAME` | Your Docker Hub account username (e.g., `roshanrane24`) |
 | `DOCKERHUB_TOKEN` | Your Docker Hub Personal Access Token (PAT) with read/write permissions |
 | `GITHUB_TOKEN` | Automatically provided by GitHub Actions (ensure **Read and write permissions** under **Settings -> Actions -> General -> Workflow permissions**) |
+
+```
+.github/
+├── actions/
+│   ├── build-push-docker/action.yml   # Multi-arch Docker build & push
+│   └── setup-project/action.yml       # Node.js 24 + npm cache setup
+├── dependabot.yml                     # Automated dependency updates
+└── workflows/
+    ├── deploy-image.yml               # Manual snapshot image build
+    ├── on-merge-release.yml           # Automated release on merge to main
+    └── pr-checks.yml                  # PR verification & security scanning
+```
 
 ---
 
@@ -217,25 +214,21 @@ Runs on every Pull Request targeting the `main` branch.
 
 ---
 
-### 2. Release Workflow (`on-merge-release.yml`)
+### 2. Release on Merge (`on-merge-release.yml`)
 
-Runs automatically on push to `main`, or **manually on-demand** via GitHub Actions UI (`workflow_dispatch`). Includes loop-prevention guards (`[skip ci]` and message filters) to prevent release commits from triggering recursive builds.
+Runs automatically when changes are pushed or merged into `main`.
 
-- **Triggers**:
-  - `push` to `main` branch (filtered to ignore release/skip commits).
-  - `workflow_dispatch` manual trigger (with optional input `release_version` to explicitly set release version).
-- **Execution Flow**:
-  1. **Version Calculation**: Reads current version from `package.json` (or uses manual input), computes release tag (`vX.Y.Z`), and calculates next iteration (`X.Y.(Z+1)-SNAPSHOT`).
-  2. **Version Update**: Sets `package.json` to absolute release version.
-  3. **Build**: Compiles production assets.
-  4. **Git Tagging & Commit**: Commits release version with `[skip ci]`, tags `vX.Y.Z`, and pushes tag to remote.
-  5. **GitHub Release**: Publishes a GitHub Release with changelog via `softprops/action-gh-release@v3`.
-  6. **Docker Multi-Arch Build & Push**: Builds and pushes Docker images to Docker Hub (`roshanrane24/actual-interface`):
-     - `roshanrane24/actual-interface:latest`
-     - `roshanrane24/actual-interface:X.Y.Z`
-     - `roshanrane24/actual-interface:vX.Y.Z`
-     - `roshanrane24/actual-interface:<commit-sha>`
-  7. **Snapshot Increment**: Bumps `package.json` to next iteration (`X.Y.(Z+1)-SNAPSHOT`) and commits back to `main` with `[skip ci]` to prevent recursive workflow triggers.
+1. **Version Calculation**: Reads current version from `package.json` (e.g. `0.1.0-SNAPSHOT`), extracts release version (`0.1.0`), and calculates next snapshot version (`0.1.1-SNAPSHOT`).
+2. **Version Update**: Updates `package.json` with the clean release version.
+3. **Build**: Compiles production assets.
+4. **Git Tagging & Commit**: Commits release version, tags `v0.1.0`, and pushes tag to remote.
+5. **GitHub Release**: Publishes a GitHub Release with changelog via `softprops/action-gh-release@v3`.
+6. **Docker Multi-Arch Build & Push**: Builds and pushes Docker images to Docker Hub (`roshanrane24/actual-interface`):
+   - `roshanrane24/actual-interface:latest`
+   - `roshanrane24/actual-interface:0.1.0`
+   - `roshanrane24/actual-interface:v0.1.0`
+   - `roshanrane24/actual-interface:<commit-sha>`
+7. **Snapshot Increment**: Bumps `package.json` to next iteration (`0.1.1-SNAPSHOT`) and commits back to `main`.
 
 ---
 
@@ -255,7 +248,7 @@ Provides a `workflow_dispatch` trigger to build and push an on-demand Docker sna
 ### 4. Composite Actions
 
 - **`setup-project`**: Encapsulates `actions/setup-node@v4` with dependency caching on `package-lock.json` and runs `npm ci`.
-- **`build-push-docker`**: Validates credentials, configures QEMU, Docker Buildx, authenticates with Docker Hub (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`), and builds multi-arch images (`linux/amd64`, `linux/arm64`).
+- **`build-push-docker`**: Configures QEMU, Docker Buildx, authenticates with Docker Hub (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`), and builds multi-arch images (`linux/amd64`, `linux/arm64`).
 
 ---
 
