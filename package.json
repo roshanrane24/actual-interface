@@ -1,6 +1,6 @@
 {
   "name": "actual-interface",
-  "version": "1.0.13-SNAPSHOT",
+  "version": "1.0.13",
   "description": "Express REST API interface for Actual Budget",
   "main": "dist/index.js",
   "type": "module",
