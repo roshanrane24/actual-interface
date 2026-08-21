@@ -1,0 +1,12 @@
+name: transaction-processor
+services:
+  actual-interface:
+    build:
+      dockerfile: Dockerfile
+    image: roshanrane24/actual-interface:latest
+    container_name: actual-interface
+    restart: unless-stopped
+    ports:
+      - "12123:3000"
+    env_file:
+      - .env
