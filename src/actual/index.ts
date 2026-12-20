@@ -130,6 +130,7 @@ export class Actual implements IActualAPI {
   private async ensureInitialized(): Promise<void> {
     if (!this.isInitialized) {
       await this.init();
+      actualAPI.sync()
     }
   }
 
@@ -572,9 +573,10 @@ export class Actual implements IActualAPI {
   public async runBankSync(options?: BankSyncOptions): Promise<void> {
     await this.ensureInitialized();
     if (options?.accountId) {
-      return actual.runBankSync({ accountId: options.accountId });
+      actual.runBankSync({ accountId: options.accountId });
+      return;
     }
-    return actual.runBankSync();
+    actual.runBankSync();
   }
 
   // ==========================================
