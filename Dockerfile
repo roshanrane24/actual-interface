@@ -3,8 +3,12 @@ FROM node:26-alpine AS builder
 
 WORKDIR /app
 
-# Copy package files for dependency caching
+# Install build tools for native dependencies (e.g. better-sqlite3)
+RUN apk add --no-cache python3 make g++
+
+# Copy package files and postinstall patch script for dependency caching
 COPY package*.json tsconfig.json ./
+COPY scripts ./scripts
 
 # Install all dependencies (including devDependencies for tsc)
 RUN npm ci
@@ -12,8 +16,8 @@ RUN npm ci
 # Copy source code
 COPY src ./src
 
-# Build TypeScript to JavaScript
-RUN npm run build
+# Build TypeScript to JavaScript and prune devDependencies for runtime
+RUN npm run build && npm prune --omit=dev
 
 
 # Stage 2: Lightweight Production Runtime
@@ -24,13 +28,9 @@ WORKDIR /app
 # Create data directory and non-root user for security
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup && mkdir -p /app/data
 
-# Copy package files
+# Copy package files, production dependencies, and compiled files from builder
 COPY package*.json ./
-
-# Install production dependencies only
-RUN npm ci --omit=dev
-
-# Copy compiled files from builder
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
 # Change ownership to non-root user

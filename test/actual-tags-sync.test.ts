@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import actual from "@actual-app/api";
+import { patchActualApiContent } from "../scripts/patch-actual-api.mjs";
 import {
   Actual,
   isInvalidSchemaSyncError,
@@ -213,4 +214,42 @@ test("sync recovers from no-budget-loaded error by re-downloading and verifying 
     "getBudgets",
     "loadBudget:local-budget-id",
   ]);
+});
+
+test("patchActualApiContent patches apply() idempotently to ignore duplicate tags.tag sync errors", () => {
+  const sample = [
+    "\t\t\trunQuery$1(cache(query.sql), query.params);",
+    "\t\t} catch (error) {",
+    "\t\t\tif (deferUnknownSchema && isMissingSchemaError(error)) {",
+    "\t\t\t\tdeferMessage(msg);",
+    "\t\t\t\treturn false;",
+    "\t\t\t}",
+    '\t\t\tthrow new SyncError("invalid-schema", {',
+    "\t\t\t\terror: { message: error.message }",
+    "\t\t\t});",
+    "\t\t}",
+  ].join("\n");
+
+  const first = patchActualApiContent(sample);
+  assert.equal(first.status, "patched");
+  assert.match(first.content, /ignore-duplicate-tag-sync/);
+  assert.match(first.content, /UNIQUE constraint failed: tags\.tag/);
+
+  const second = patchActualApiContent(first.content);
+  assert.equal(second.status, "already-patched");
+  assert.equal(second.content, first.content);
+});
+
+test("local @actual-app/api/dist/index.js has the duplicate tags.tag sync patch applied", async () => {
+  const apiDistPath = path.resolve(
+    process.cwd(),
+    "node_modules",
+    "@actual-app",
+    "api",
+    "dist",
+    "index.js",
+  );
+  const content = await fs.readFile(apiDistPath, "utf8");
+  const result = patchActualApiContent(content);
+  assert.equal(result.status, "already-patched");
 });
