@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import actual from "@actual-app/api";
 import type { InitConfig } from "@actual-app/core/server/main";
 import { actual as actualConfig } from "../config/index.js";
@@ -48,6 +50,8 @@ export class Actual implements IActualAPI {
   static instance: Actual;
   private isInitialized: boolean = false;
   private initPromise: Promise<void> | null = null;
+  private currentInitConfig: InitConfig | null = null;
+  private currentSyncId: string | null = null;
 
   constructor() {
     if (Actual.instance) {
@@ -86,12 +90,13 @@ export class Actual implements IActualAPI {
           serverURL: config?.serverURL ?? actualConfig.serverURL,
           verbose: config?.verbose ?? actualConfig.verbose,
         };
+        this.currentInitConfig = initConfig;
 
         await actual.init(initConfig);
 
         if (actualConfig.syncId) {
           try {
-            await actual.downloadBudget(actualConfig.syncId);
+            await this.downloadBudgetWithRecovery(actualConfig.syncId);
           } catch (downloadErr) {
             logger.warn(
               "Could not auto-download budget with configured syncId:",
@@ -130,7 +135,7 @@ export class Actual implements IActualAPI {
   private async ensureInitialized(): Promise<void> {
     if (!this.isInitialized) {
       await this.init();
-      actualAPI.sync()
+      actualAPI.sync();
     }
   }
 
@@ -319,7 +324,12 @@ export class Actual implements IActualAPI {
 
   public async loadBudget(budgetId: string): Promise<void> {
     await this.ensureInitialized();
-    return actual.loadBudget(budgetId);
+    await actual.loadBudget(budgetId);
+    const budgets = await actual.getBudgets().catch(() => []);
+    const matched = budgets.find((b) => b.id === budgetId);
+    if (matched?.groupId) {
+      this.currentSyncId = matched.groupId;
+    }
   }
 
   public async downloadBudget(
@@ -327,7 +337,7 @@ export class Actual implements IActualAPI {
     options?: DownloadBudgetOptions,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.downloadBudget(syncId, options);
+    return this.downloadBudgetWithRecovery(syncId, options);
   }
 
   public async getBudgets(): Promise<APIFileEntity[]> {
@@ -350,7 +360,104 @@ export class Actual implements IActualAPI {
 
   public async sync(): Promise<void> {
     await this.ensureInitialized();
-    return actual.sync();
+    try {
+      await actual.sync();
+    } catch (err) {
+      if (isInvalidSchemaSyncError(err)) {
+        const targetSyncId = await this.resolveActiveSyncId();
+        if (targetSyncId) {
+          logger.warn(
+            `Sync failed with invalid-schema for syncId "${targetSyncId}"; resetting local budget and re-downloading`,
+            err,
+          );
+          await this.resetAndRedownloadBudget(targetSyncId);
+          return;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async resolveActiveSyncId(): Promise<string | null> {
+    if (this.currentSyncId) {
+      return this.currentSyncId;
+    }
+    const budgets = await actual.getBudgets().catch(() => []);
+    const localWithGroup = budgets.find((b) => b.id && b.groupId);
+    if (localWithGroup?.groupId) {
+      return localWithGroup.groupId;
+    }
+    if (actualConfig.syncId && actualConfig.syncId !== "sync-id") {
+      return actualConfig.syncId;
+    }
+    return null;
+  }
+
+  private async downloadBudgetWithRecovery(
+    syncId: string,
+    options?: DownloadBudgetOptions,
+  ): Promise<void> {
+    this.currentSyncId = syncId;
+    const budgets = await actual.getBudgets().catch(() => []);
+    const hadLocalBudget = budgets.some(
+      (b) => b.groupId === syncId && Boolean(b.id),
+    );
+
+    try {
+      await actual.downloadBudget(syncId, options);
+    } catch (err) {
+      if (hadLocalBudget && isInvalidSchemaSyncError(err)) {
+        logger.warn(
+          `downloadBudget failed with invalid-schema for local budget "${syncId}"; clearing local cache and re-downloading`,
+          err,
+        );
+        await this.resetAndRedownloadBudget(syncId, options);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  private async resetAndRedownloadBudget(
+    syncId: string,
+    options?: DownloadBudgetOptions,
+  ): Promise<void> {
+    const budgets = await actual.getBudgets().catch(() => []);
+    const localBudget = budgets.find(
+      (b) => b.groupId === syncId && Boolean(b.id),
+    );
+    if (!localBudget?.id) {
+      await actual.downloadBudget(syncId, options);
+      return;
+    }
+
+    const initConfig: InitConfig = this.currentInitConfig ?? {
+      dataDir: actualConfig.dataDir,
+      password: actualConfig.password,
+      serverURL: actualConfig.serverURL,
+      verbose: actualConfig.verbose,
+    };
+    const dataDir = initConfig.dataDir ?? actualConfig.dataDir;
+    const localBudgetDir = path.join(dataDir, localBudget.id);
+
+    try {
+      await actual.shutdown();
+    } catch (shutdownErr) {
+      logger.warn(
+        "Ignoring error while shutting down Actual API before local cache reset:",
+        shutdownErr,
+      );
+    }
+
+    await fs.rm(localBudgetDir, { recursive: true, force: true });
+
+    try {
+      await actual.init(initConfig);
+      await actual.downloadBudget(syncId, options);
+    } catch (err) {
+      this.isInitialized = false;
+      throw err;
+    }
   }
 
   public async batchBudgetUpdates(func: () => Promise<void>): Promise<void> {
@@ -468,7 +575,39 @@ export class Actual implements IActualAPI {
 
   public async createTag(tag: Omit<APITagEntity, "id">): Promise<string> {
     await this.ensureInitialized();
-    return actual.createTag(tag);
+    const normalizedTagName = tag.tag.trim();
+    if (!normalizedTagName) {
+      throw new Error("Tag name is required");
+    }
+
+    // Sync first so tags created on other clients are present locally before
+    // @actual-app/api generates a new UUID for the same tag name.
+    try {
+      await this.sync();
+    } catch (syncErr) {
+      logger.warn(
+        "Pre-createTag sync failed; proceeding with local tag lookup:",
+        syncErr,
+      );
+    }
+
+    const normalizedTag: Omit<APITagEntity, "id"> = {
+      ...tag,
+      tag: normalizedTagName,
+    };
+
+    try {
+      return await actual.createTag(normalizedTag);
+    } catch (err) {
+      if (isTagUniqueConstraintError(err)) {
+        const existingTags = await actual.getTags().catch(() => []);
+        const existing = existingTags.find((t) => t.tag === normalizedTagName);
+        if (existing) {
+          return existing.id;
+        }
+      }
+      throw err;
+    }
   }
 
   public async updateTag(
@@ -476,7 +615,9 @@ export class Actual implements IActualAPI {
     fields: Partial<Omit<APITagEntity, "id">>,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.updateTag(id, fields);
+    const normalizedFields: Partial<Omit<APITagEntity, "id">> =
+      fields.tag !== undefined ? { ...fields, tag: fields.tag.trim() } : fields;
+    return actual.updateTag(id, normalizedFields);
   }
 
   public async deleteTag(id: APITagEntity["id"]): Promise<void> {
@@ -722,6 +863,36 @@ export class Actual implements IActualAPI {
     amountToInteger: (amount) => this.amountToInteger(amount),
     integerToAmount: (amount) => this.integerToAmount(amount),
   };
+}
+
+export function isTagUniqueConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const e = err as {
+    message?: unknown;
+    meta?: { error?: { message?: unknown } };
+  };
+  const msg = typeof e.message === "string" ? e.message : "";
+  const metaMsg =
+    typeof e.meta?.error?.message === "string" ? e.meta.error.message : "";
+  return (
+    msg.includes("UNIQUE constraint failed: tags.tag") ||
+    metaMsg.includes("UNIQUE constraint failed: tags.tag")
+  );
+}
+
+export function isInvalidSchemaSyncError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const e = err as { code?: unknown; reason?: unknown; message?: unknown };
+  return (
+    e.code === "invalid-schema" ||
+    e.reason === "invalid-schema" ||
+    (typeof e.message === "string" && e.message.includes("invalid-schema")) ||
+    isTagUniqueConstraintError(err)
+  );
 }
 
 export const actualAPI = Actual.getInstance();
