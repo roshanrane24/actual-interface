@@ -52,6 +52,7 @@ export class Actual implements IActualAPI {
   private initPromise: Promise<void> | null = null;
   private currentInitConfig: InitConfig | null = null;
   private currentSyncId: string | null = null;
+  private syncDeferDepth: number = 0;
 
   constructor() {
     if (Actual.instance) {
@@ -140,6 +141,12 @@ export class Actual implements IActualAPI {
     }
   }
 
+  private async syncAfterMutation(): Promise<void> {
+    if (this.syncDeferDepth === 0) {
+      await this.sync();
+    }
+  }
+
   private setupShutdownHooks(): void {
     const shutdownHandler = async () => {
       try {
@@ -171,7 +178,9 @@ export class Actual implements IActualAPI {
     initialBalance?: number,
   ): Promise<string> {
     await this.ensureInitialized();
-    return actual.createAccount(account, initialBalance);
+    const result = await actual.createAccount(account, initialBalance);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updateAccount(
@@ -179,7 +188,8 @@ export class Actual implements IActualAPI {
     fields: Partial<APIAccountEntity>,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.updateAccount(id, fields);
+    await actual.updateAccount(id, fields);
+    await this.syncAfterMutation();
   }
 
   public async closeAccount(
@@ -188,12 +198,14 @@ export class Actual implements IActualAPI {
     transferCategoryId?: string,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.closeAccount(id, transferAccountId, transferCategoryId);
+    await actual.closeAccount(id, transferAccountId, transferCategoryId);
+    await this.syncAfterMutation();
   }
 
   public async reopenAccount(id: APIAccountEntity["id"]): Promise<void> {
     await this.ensureInitialized();
-    return actual.reopenAccount(id);
+    await actual.reopenAccount(id);
+    await this.syncAfterMutation();
   }
 
   public async deleteAccount(id: APIAccountEntity["id"]): Promise<void> {
@@ -228,7 +240,13 @@ export class Actual implements IActualAPI {
     options?: AddTransactionsOptions,
   ): Promise<"ok"> {
     await this.ensureInitialized();
-    return actual.addTransactions(accountId, transactions, options);
+    const result = await actual.addTransactions(
+      accountId,
+      transactions,
+      options,
+    );
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async importTransactions(
@@ -237,7 +255,13 @@ export class Actual implements IActualAPI {
     opts?: ImportTransactionsOpts,
   ): Promise<ImportTransactionsResult> {
     await this.ensureInitialized();
-    return actual.importTransactions(accountId, transactions, opts);
+    const result = await actual.importTransactions(
+      accountId,
+      transactions,
+      opts,
+    );
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updateTransaction(
@@ -245,7 +269,9 @@ export class Actual implements IActualAPI {
     fields: Partial<TransactionEntity>,
   ): Promise<UpdateTransactionResult> {
     await this.ensureInitialized();
-    return actual.updateTransaction(id, fields);
+    const result = await actual.updateTransaction(id, fields);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async deleteTransaction(
@@ -270,7 +296,9 @@ export class Actual implements IActualAPI {
     category: Omit<APICategoryEntity, "id">,
   ): Promise<string> {
     await this.ensureInitialized();
-    return actual.createCategory(category);
+    const result = await actual.createCategory(category);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updateCategory(
@@ -278,7 +306,8 @@ export class Actual implements IActualAPI {
     fields: Partial<APICategoryEntity>,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.updateCategory(id, fields);
+    await actual.updateCategory(id, fields);
+    await this.syncAfterMutation();
   }
 
   public async deleteCategory(
@@ -300,7 +329,9 @@ export class Actual implements IActualAPI {
     group: Omit<APICategoryGroupEntity, "id">,
   ): Promise<string> {
     await this.ensureInitialized();
-    return actual.createCategoryGroup(group);
+    const result = await actual.createCategoryGroup(group);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updateCategoryGroup(
@@ -308,7 +339,8 @@ export class Actual implements IActualAPI {
     fields: Partial<APICategoryGroupEntity>,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.updateCategoryGroup(id, fields);
+    await actual.updateCategoryGroup(id, fields);
+    await this.syncAfterMutation();
   }
 
   public async deleteCategoryGroup(
@@ -486,7 +518,13 @@ export class Actual implements IActualAPI {
 
   public async batchBudgetUpdates(func: () => Promise<void>): Promise<void> {
     await this.ensureInitialized();
-    return actual.batchBudgetUpdates(func);
+    this.syncDeferDepth++;
+    try {
+      await actual.batchBudgetUpdates(func);
+    } finally {
+      this.syncDeferDepth--;
+    }
+    await this.syncAfterMutation();
   }
 
   public async runImport(
@@ -494,7 +532,13 @@ export class Actual implements IActualAPI {
     func: () => Promise<void>,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.runImport(budgetName, func);
+    this.syncDeferDepth++;
+    try {
+      await actual.runImport(budgetName, func);
+    } finally {
+      this.syncDeferDepth--;
+    }
+    await this.syncAfterMutation();
   }
 
   public async getBudgetMonths(): Promise<string[]> {
@@ -513,7 +557,8 @@ export class Actual implements IActualAPI {
     value: number,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.setBudgetAmount(month, categoryId, value);
+    await actual.setBudgetAmount(month, categoryId, value);
+    await this.syncAfterMutation();
   }
 
   public async setBudgetCarryover(
@@ -522,7 +567,8 @@ export class Actual implements IActualAPI {
     flag: boolean,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.setBudgetCarryover(month, categoryId, flag);
+    await actual.setBudgetCarryover(month, categoryId, flag);
+    await this.syncAfterMutation();
   }
 
   public async holdBudgetForNextMonth(
@@ -530,12 +576,15 @@ export class Actual implements IActualAPI {
     amount: number,
   ): Promise<boolean> {
     await this.ensureInitialized();
-    return actual.holdBudgetForNextMonth(month, amount);
+    const result = await actual.holdBudgetForNextMonth(month, amount);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async resetBudgetHold(month: string): Promise<void> {
     await this.ensureInitialized();
-    return actual.resetBudgetHold(month);
+    await actual.resetBudgetHold(month);
+    await this.syncAfterMutation();
   }
 
   public async getServerVersion(): Promise<ServerVersionResult> {
@@ -564,7 +613,9 @@ export class Actual implements IActualAPI {
 
   public async createPayee(payee: Omit<APIPayeeEntity, "id">): Promise<string> {
     await this.ensureInitialized();
-    return actual.createPayee(payee);
+    const result = await actual.createPayee(payee);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updatePayee(
@@ -572,7 +623,8 @@ export class Actual implements IActualAPI {
     fields: Partial<APIPayeeEntity>,
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.updatePayee(id, fields);
+    await actual.updatePayee(id, fields);
+    await this.syncAfterMutation();
   }
 
   public async deletePayee(id: APIPayeeEntity["id"]): Promise<void> {
@@ -585,7 +637,8 @@ export class Actual implements IActualAPI {
     mergeIds: APIPayeeEntity["id"][],
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.mergePayees(targetId, mergeIds);
+    await actual.mergePayees(targetId, mergeIds);
+    await this.syncAfterMutation();
   }
 
   // ==========================================
@@ -621,7 +674,9 @@ export class Actual implements IActualAPI {
     };
 
     try {
-      return await actual.createTag(normalizedTag);
+      const id = await actual.createTag(normalizedTag);
+      await this.syncAfterMutation();
+      return id;
     } catch (err) {
       if (isTagUniqueConstraintError(err)) {
         const existingTags = await actual.getTags().catch(() => []);
@@ -641,7 +696,8 @@ export class Actual implements IActualAPI {
     await this.ensureInitialized();
     const normalizedFields: Partial<Omit<APITagEntity, "id">> =
       fields.tag !== undefined ? { ...fields, tag: fields.tag.trim() } : fields;
-    return actual.updateTag(id, normalizedFields);
+    await actual.updateTag(id, normalizedFields);
+    await this.syncAfterMutation();
   }
 
   public async deleteTag(id: APITagEntity["id"]): Promise<void> {
@@ -667,14 +723,18 @@ export class Actual implements IActualAPI {
     rule: Omit<RuleEntity, "id">,
   ): Promise<{ id: string } & NewRuleEntity> {
     await this.ensureInitialized();
-    return actual.createRule(rule);
+    const result = await actual.createRule(rule);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updateRule(
     rule: RuleEntity,
   ): Promise<{ id: string } & NewRuleEntity> {
     await this.ensureInitialized();
-    return actual.updateRule(rule);
+    const result = await actual.updateRule(rule);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async deleteRule(id: RuleEntity["id"]): Promise<boolean> {
@@ -695,7 +755,9 @@ export class Actual implements IActualAPI {
     schedule: Omit<APIScheduleEntity, "id">,
   ): Promise<string> {
     await this.ensureInitialized();
-    return actual.createSchedule(schedule);
+    const result = await actual.createSchedule(schedule);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async updateSchedule(
@@ -704,7 +766,9 @@ export class Actual implements IActualAPI {
     resetNextDate?: boolean,
   ): Promise<string> {
     await this.ensureInitialized();
-    return actual.updateSchedule(id, fields, resetNextDate);
+    const result = await actual.updateSchedule(id, fields, resetNextDate);
+    await this.syncAfterMutation();
+    return result;
   }
 
   public async deleteSchedule(
@@ -728,7 +792,8 @@ export class Actual implements IActualAPI {
     note: NoteEntity["note"],
   ): Promise<void> {
     await this.ensureInitialized();
-    return actual.updateNote(id, note);
+    await actual.updateNote(id, note);
+    await this.syncAfterMutation();
   }
 
   // ==========================================
@@ -738,10 +803,11 @@ export class Actual implements IActualAPI {
   public async runBankSync(options?: BankSyncOptions): Promise<void> {
     await this.ensureInitialized();
     if (options?.accountId) {
-      actual.runBankSync({ accountId: options.accountId });
-      return;
+      await actual.runBankSync({ accountId: options.accountId });
+    } else {
+      await actual.runBankSync();
     }
-    actual.runBankSync();
+    await this.syncAfterMutation();
   }
 
   // ==========================================
