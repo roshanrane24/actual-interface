@@ -94,14 +94,16 @@ export class Actual implements IActualAPI {
 
         await actual.init(initConfig);
 
-        if (actualConfig.syncId) {
+        if (actualConfig.syncId && actualConfig.syncId !== "sync-id") {
           try {
             await this.downloadBudgetWithRecovery(actualConfig.syncId);
           } catch (downloadErr) {
-            logger.warn(
-              "Could not auto-download budget with configured syncId:",
-              downloadErr,
-            );
+            try {
+              await actual.shutdown();
+            } catch {
+              // ignore shutdown error during failed init
+            }
+            throw downloadErr;
           }
         }
 
@@ -135,7 +137,6 @@ export class Actual implements IActualAPI {
   private async ensureInitialized(): Promise<void> {
     if (!this.isInitialized) {
       await this.init();
-      actualAPI.sync();
     }
   }
 
@@ -363,9 +364,17 @@ export class Actual implements IActualAPI {
     try {
       await actual.sync();
     } catch (err) {
-      if (isInvalidSchemaSyncError(err)) {
+      if (isInvalidSchemaSyncError(err) || isNoBudgetLoadedError(err)) {
         const targetSyncId = await this.resolveActiveSyncId();
         if (targetSyncId) {
+          if (isNoBudgetLoadedError(err)) {
+            logger.warn(
+              `Sync failed because no budget is loaded for syncId "${targetSyncId}"; re-downloading/loading budget`,
+              err,
+            );
+            await this.downloadBudgetWithRecovery(targetSyncId);
+            return;
+          }
           logger.warn(
             `Sync failed with invalid-schema for syncId "${targetSyncId}"; resetting local budget and re-downloading`,
             err,
@@ -405,6 +414,7 @@ export class Actual implements IActualAPI {
 
     try {
       await actual.downloadBudget(syncId, options);
+      await this.verifyBudgetLoaded(syncId);
     } catch (err) {
       if (hadLocalBudget && isInvalidSchemaSyncError(err)) {
         logger.warn(
@@ -415,6 +425,19 @@ export class Actual implements IActualAPI {
         return;
       }
       throw err;
+    }
+  }
+
+  private async verifyBudgetLoaded(syncId: string): Promise<void> {
+    const budgets = await actual.getBudgets().catch(() => []);
+    const localBudget = budgets.find(
+      (b) => b.groupId === syncId && Boolean(b.id),
+    );
+    if (localBudget?.id) {
+      // @actual-app/api's downloadBudget ignores errors from internal load-budget
+      // (such as out-of-sync-migrations), leaving getPrefs() null. loadBudget is a
+      // no-op when the budget is already open, and throws the real error otherwise.
+      await actual.loadBudget(localBudget.id);
     }
   }
 
@@ -454,6 +477,7 @@ export class Actual implements IActualAPI {
     try {
       await actual.init(initConfig);
       await actual.downloadBudget(syncId, options);
+      await this.verifyBudgetLoaded(syncId);
     } catch (err) {
       this.isInitialized = false;
       throw err;
@@ -879,6 +903,19 @@ export function isTagUniqueConstraintError(err: unknown): boolean {
   return (
     msg.includes("UNIQUE constraint failed: tags.tag") ||
     metaMsg.includes("UNIQUE constraint failed: tags.tag")
+  );
+}
+
+export function isNoBudgetLoadedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const msg = (err as { message?: unknown }).message;
+  return (
+    typeof msg === "string" &&
+    (msg.includes("getPrefs(...)") ||
+      msg.includes("No budget file is open") ||
+      msg.includes("No budget is open"))
   );
 }
 

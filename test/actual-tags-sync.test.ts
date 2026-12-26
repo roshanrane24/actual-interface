@@ -7,6 +7,7 @@ import actual from "@actual-app/api";
 import {
   Actual,
   isInvalidSchemaSyncError,
+  isNoBudgetLoadedError,
   isTagUniqueConstraintError,
 } from "../dist/actual/index.js";
 
@@ -121,6 +122,9 @@ test("sync recovers from invalid-schema by clearing local budget cache and re-do
   t.mock.method(actual, "downloadBudget", async (syncId: string) => {
     calls.push(`downloadBudget:${syncId}`);
   });
+  t.mock.method(actual, "loadBudget", async (id: string) => {
+    calls.push(`loadBudget:${id}`);
+  });
 
   await instance.sync();
 
@@ -130,6 +134,83 @@ test("sync recovers from invalid-schema by clearing local budget cache and re-do
     "shutdown",
     "init",
     "downloadBudget:sync-123",
+    "getBudgets",
+    "loadBudget:local-budget-id",
   ]);
   await assert.rejects(() => fs.stat(localBudgetDir));
+});
+
+test("isNoBudgetLoadedError detects null getPrefs destructuring errors", () => {
+  assert.equal(
+    isNoBudgetLoadedError(
+      new TypeError(
+        "Cannot destructure property 'id' of 'getPrefs(...)' as it is null.",
+      ),
+    ),
+    true,
+  );
+  assert.equal(isNoBudgetLoadedError(new Error("network-failure")), false);
+  assert.equal(isNoBudgetLoadedError(null), false);
+});
+
+test("downloadBudget throws when internal load-budget silently fails (e.g. out-of-sync-migrations)", async (t) => {
+  const instance = Actual.getInstance();
+  (instance as unknown as { isInitialized: boolean }).isInitialized = true;
+
+  t.mock.method(actual, "getBudgets", async () => [
+    { id: "local-budget-id", groupId: "sync-123", name: "Test" },
+  ]);
+  t.mock.method(actual, "downloadBudget", async () => {
+    // @actual-app/api downloadBudget resolves even when internal load-budget fails
+  });
+  t.mock.method(actual, "loadBudget", async () => {
+    throw Object.assign(
+      new Error("This budget cannot be loaded with this version of the app."),
+      { code: "out-of-sync-migrations" },
+    );
+  });
+
+  await assert.rejects(
+    () => instance.downloadBudget("sync-123"),
+    /cannot be loaded with this version/,
+  );
+});
+
+test("sync recovers from no-budget-loaded error by re-downloading and verifying load", async (t) => {
+  const instance = Actual.getInstance();
+  const internalState = instance as unknown as {
+    isInitialized: boolean;
+    currentSyncId: string | null;
+  };
+  internalState.isInitialized = true;
+  internalState.currentSyncId = "sync-123";
+
+  const calls: string[] = [];
+
+  t.mock.method(actual, "sync", async () => {
+    calls.push("sync");
+    throw new TypeError(
+      "Cannot destructure property 'id' of 'getPrefs(...)' as it is null.",
+    );
+  });
+  t.mock.method(actual, "getBudgets", async () => {
+    calls.push("getBudgets");
+    return [{ id: "local-budget-id", groupId: "sync-123", name: "Test" }];
+  });
+  t.mock.method(actual, "downloadBudget", async (syncId: string) => {
+    calls.push(`downloadBudget:${syncId}`);
+  });
+  t.mock.method(actual, "loadBudget", async (id: string) => {
+    calls.push(`loadBudget:${id}`);
+  });
+
+  await instance.sync();
+
+  assert.deepEqual(calls, [
+    "sync",
+    "getBudgets",
+    "downloadBudget:sync-123",
+    "getBudgets",
+    "loadBudget:local-budget-id",
+  ]);
 });
