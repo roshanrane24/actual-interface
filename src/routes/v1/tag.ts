@@ -16,12 +16,18 @@ router.get("/", async (req: Request, res: Response) => {
 // POST /api/v1/tag - Create a new tag
 router.post("/", async (req: Request, res: Response) => {
   try {
-    const tag = req.body.tag || req.body;
-    if (!tag || !tag.tag) {
+    const tag =
+      typeof req.body.tag === "object" && req.body.tag !== null
+        ? req.body.tag
+        : req.body;
+    if (!tag || typeof tag.tag !== "string" || !tag.tag.trim()) {
       res.status(400).json({ error: "Tag name (tag property) is required" });
       return;
     }
-    const id = await actualAPI.tags.createTag(tag);
+    const id = await actualAPI.tags.createTag({
+      ...tag,
+      tag: tag.tag.trim(),
+    });
     res.status(201).json({ data: { id } });
   } catch (error: any) {
     res.status(500).json({ error: error.message || "Failed to create tag" });
